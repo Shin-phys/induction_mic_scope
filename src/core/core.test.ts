@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest'
+import { parseWaveCsv, toCsv } from './csv'
+import { movingAverage, noiseLevel, robustSd } from './filters'
+import { findPulse } from './pulse'
+import { Ring } from './ring'
+import { TriggerRecorder } from './trigger'
+import { encodeWav, parseWav } from './wav'
+
+// 疑似乱数（再現できるように）
+function rng(seed: number) {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 2 ** 32
+  }
+}
+const gaussNoise = (n: number, sd: number, seed = 1) => {
+  const r = rng(seed)
+  return Float32Array.from({ length: n }, () => sd * Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()))
+}
+/** 磁石がコイルの中心を時刻 t0 に通るときの起電力の形（双極子、一定の速さ） */
+const dipolePulse = (n: number, sr: number, t0: number, width: number, amp: number) =>
+  Float32Array.from({ length: n }, (_, i) => {
+    const x = (i / sr - t0) / width
+    return (amp * x) / (1 + x * x) ** 2.5
+  })
+
+describe('Ring', () => {
+  it('古いものから順に上書きし、通し番号で取り出せる', () => {
+    const r = new Ring(5)
+    r.push(Float32Array.from([0, 1, 2]))
+    r.push(Float32Array.from([3, 4, 5, 6]))
+    expect(r.total).toBe(7)
+    expect(r.start).toBe(2)
+    expect([...r.slice(0, 7)]).toEqual([2, 3, 4, 5, 6])
+    expect([...r.slice(4, 6)]).toEqual([4, 5])
+  })
+  it('容量より長い塊も受け取れる', () => {
+    const r = new Ring(3)
+    r.push(Float32Array.from([1, 2, 3, 4, 5]))
+    expect([...r.slice(0, 5)]).toEqual([3, 4, 5])
+  })
+})
+
+describe('filters', () => {
+  it('移動平均は定数を変えず、ノイズを小さくする', () => {
+    expect([...movingAverage([2, 2, 2, 2, 2], 3)]).toEqual([2, 2, 2, 2, 2])
+    const n = gaussNoise(20000, 0.01)
+    expect(robustSd(movingAverage(n, 48))).toBeLessThan(robustSd(n) / 4)
+  })
+  it('雑音の幅から、しきい値の目安を出す', () => {
+    const { sd, threshold } = noiseLevel(gaussNoise(48000, 0.005), 48)
+    expect(sd).toBeGreaterThan(0)
+    expect(threshold).toBeCloseTo(Math.max(6 * sd, 0.003), 9)
+  })
+})
+
+describe('TriggerRecorder', () => {
+  const sr = 48000
+  it('しきい値を超えた点の前後を、指定どおりの長さで切り出す', () => {
+    const ring = new Ring(sr * 3)
+    const tr = new TriggerRecorder(ring, { threshold: 0.02, pre: 0.2 * sr, post: 0.8 * sr, smooth: 48 })
+    tr.arm()
+    const sig = dipolePulse(sr * 3, sr, 1.5, 0.003, 0.5)
+    const noise = gaussNoise(sr * 3, 0.002, 7)
+    let cap = null
+    for (let i = 0; i < sig.length; i += 1024) {
+      const chunk = new Float32Array(Math.min(1024, sig.length - i))
+      for (let k = 0; k < chunk.length; k++) chunk[k] = sig[i + k] + noise[i + k]
+      ring.push(chunk)
+      cap = cap ?? tr.feed(chunk)
+    }
+    expect(cap).not.toBeNull()
+    expect(cap!.data.length).toBe(sr) // 0.2 s + 0.8 s
+    expect(cap!.triggerAt).toBe(0.2 * sr)
+    expect(tr.armed).toBe(false)
+    // 超えた点は、パルスの山の手前（中心の 1.5 s より前、0.01 s 以内）
+    const pulse = findPulse(movingAverage(cap!.data, 48))!
+    expect(pulse.zeroAt).not.toBeNull()
+    const zeroInRec = pulse.zeroAt! - cap!.triggerAt
+    expect(zeroInRec).toBeGreaterThan(0)
+    expect(zeroInRec).toBeLessThan(0.01 * sr)
+  })
+  it('雑音だけでは反応しない', () => {
+    const ring = new Ring(sr)
+    const tr = new TriggerRecorder(ring, { threshold: 0.02, pre: 100, post: 100, smooth: 48 })
+    tr.arm()
+    const n = gaussNoise(sr, 0.002, 3)
+    ring.push(n)
+    expect(tr.feed(n)).toBeNull()
+    expect(tr.waiting).toBe(true)
+  })
+})
+
+describe('findPulse', () => {
+  it('双極子の波形の極値と、中心を通る時刻を見つける', () => {
+    const sr = 48000
+    const y = dipolePulse(sr / 10, sr, 0.05, 0.004, 1)
+    const p = findPulse(y)!
+    expect(p.max).toBeGreaterThan(0)
+    expect(p.min).toBeLessThan(0)
+    expect(Math.abs(p.zeroAt! / sr - 0.05)).toBeLessThan(2 / sr)
+    // 極値は中心から ±width/2 のところ
+    expect(Math.abs(p.maxAt / sr - 0.052)).toBeLessThan(3 / sr)
+    expect(Math.abs(p.minAt / sr - 0.048)).toBeLessThan(3 / sr)
+  })
+})
+
+describe('WAV', () => {
+  it('16 ビットで書いて読むと、量子化の誤差の範囲で元に戻る', () => {
+    const data = Float32Array.from({ length: 1000 }, (_, i) => 0.5 * Math.sin(i / 10))
+    const back = parseWav(encodeWav({ sampleRate: 44100, data }))
+    expect(back.sampleRate).toBe(44100)
+    expect(back.data.length).toBe(1000)
+    for (let i = 0; i < 1000; i += 37) expect(Math.abs(back.data[i] - data[i])).toBeLessThan(1 / 32000)
+  })
+  it('WAV でないものは、わかる言葉で断る', () => {
+    expect(() => parseWav(new ArrayBuffer(20))).toThrow('WAV ファイルではありません')
+  })
+})
+
+describe('CSV', () => {
+  it('Audio-Spectrum の書き出しを読める', () => {
+    const text = '# kind: waveform\n# sampleRate: 48000\n# windowSec: 1\nt_ms,amp\n0.000000,0.1\n0.020833,0.2\n0.041667,-0.3\n'
+    const s = parseWaveCsv(text)
+    expect(s.sampleRate).toBe(48000)
+    expect([...s.data].map((v) => Number(v.toFixed(3)))).toEqual([0.1, 0.2, -0.3])
+  })
+  it('sampleRate の行がなければ、時刻の列から求める（秒の見出しも）', () => {
+    expect(parseWaveCsv('t_ms,amp\n0,1\n0.1,2\n0.2,3\n').sampleRate).toBe(10000)
+    expect(parseWaveCsv('t_s,v\n0,1\n0.001,2\n0.002,3\n').sampleRate).toBe(1000)
+  })
+  it('書き出したものを読み直すと同じになる', () => {
+    const data = Float32Array.from([0.001, -0.25, 0.5])
+    const s = parseWaveCsv(toCsv({ sampleRate: 48000, data }, data, 'テスト'))
+    expect(s.sampleRate).toBe(48000)
+    expect([...s.data]).toEqual([...data])
+  })
+})
