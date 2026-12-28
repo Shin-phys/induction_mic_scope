@@ -5,6 +5,7 @@ import { findPulse } from './pulse'
 import { Ring } from './ring'
 import { TriggerRecorder } from './trigger'
 import { encodeWav, parseWav } from './wav'
+import { cumInt, highPass, hpCorrect, lobeAt, removeHum } from './process'
 
 // 疑似乱数（再現できるように）
 function rng(seed: number) {
@@ -135,5 +136,62 @@ describe('CSV', () => {
     const s = parseWaveCsv(toCsv({ sampleRate: 48000, data }, data, 'テスト'))
     expect(s.sampleRate).toBe(48000)
     expect([...s.data]).toEqual([...data])
+  })
+})
+
+describe('前処理と読み取り', () => {
+  const sr = 48000
+  const n = sr // 1 秒
+  const pulse = dipolePulse(n, sr, 0.3, 0.004, 0.1)
+  const maxAbsDiff = (a: ArrayLike<number>, b: ArrayLike<number>, from = 0, to = a.length) => {
+    let m = 0
+    for (let i = from; i < to; i++) m = Math.max(m, Math.abs(a[i] - b[i]))
+    return m
+  }
+
+  it('50 Hz とその倍の雑音を落とし、山の形はほとんど変えない', () => {
+    const hum = Float32Array.from({ length: n }, (_, i) => 0.02 * Math.sin((2 * Math.PI * 50 * i) / sr + 0.3) + 0.008 * Math.sin((2 * Math.PI * 150 * i) / sr))
+    const mixed = Float32Array.from(pulse, (v, i) => v + hum[i])
+    const out = removeHum(mixed, sr, 50)
+    // 端の過渡を除いた区間で比べる
+    const peak = Array.from(pulse).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+    expect(maxAbsDiff(out, pulse)).toBeLessThan(0.05 * peak)
+    // 雑音だけなら、ほぼ消える
+    const onlyHum = removeHum(hum, sr, 50)
+    expect(maxAbsDiff(onlyHum, new Float32Array(n))).toBeLessThan(0.001)
+  })
+
+  it('電源の周波数が少しずれていても、雑音の振幅が大きくても落とせる', () => {
+    const hum = Float32Array.from({ length: n }, (_, i) => 0.05 * Math.sin((2 * Math.PI * 50.08 * i) / sr) + 0.01 * Math.cos((2 * Math.PI * 100.16 * i) / sr))
+    const nz = gaussNoise(n, 0.001, 3)
+    const mixed = Float32Array.from(pulse, (v, i) => v + hum[i] + nz[i])
+    const out = removeHum(mixed, sr, 50)
+    const clean = Float32Array.from(pulse, (v, i) => v + nz[i])
+    expect(maxAbsDiff(out, clean)).toBeLessThan(0.004)
+  })
+
+  it('60 Hz を選べば 60 Hz が落ちる', () => {
+    const hum = Float32Array.from({ length: n }, (_, i) => 0.02 * Math.sin((2 * Math.PI * 60 * i) / sr))
+    expect(maxAbsDiff(removeHum(hum, sr, 60), new Float32Array(n), 0.1 * sr, 0.9 * sr)).toBeLessThan(0.002)
+  })
+
+  it('ハイパスをかけた波形に同じ τ で補正をかけると元に戻る', () => {
+    for (const tau of [0.003, 0.02, 0.1]) {
+      expect(maxAbsDiff(hpCorrect(highPass(pulse, sr, tau), sr, tau), pulse)).toBeLessThan(1e-4)
+    }
+  })
+
+  it('通り抜ける山では、正の山と負の谷の面積が等しく、積分は 0 に戻る', () => {
+    const p = findPulse(pulse)!
+    const pos = lobeAt(pulse, sr, p.maxAt)
+    const neg = lobeAt(pulse, sr, p.minAt)
+    expect(pos.area).toBeGreaterThan(0)
+    expect(Math.abs(pos.area + neg.area) / pos.area).toBeLessThan(0.01)
+    const I = cumInt(pulse, sr)
+    expect(Math.abs(I[n - 1]) / pos.area).toBeLessThan(0.01)
+    // 積分の最大は、符号が変わる時刻にある
+    let at = 0
+    for (let i = 0; i < n; i++) if (Math.abs(I[i]) > Math.abs(I[at])) at = i
+    expect(Math.abs(at - p.zeroAt!)).toBeLessThan(5)
   })
 })

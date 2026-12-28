@@ -4,7 +4,7 @@ import { Engine, type Recorded } from '../audio/engine'
 import { parseWaveCsv } from '../core/csv'
 import { noiseLevel } from '../core/filters'
 import { parseWav } from '../core/wav'
-import { AnalyzeTab } from './AnalyzeTab'
+import { AnalyzeTab, type Hum } from './AnalyzeTab'
 import { RecordTab } from './RecordTab'
 import { SetupTab } from './SetupTab'
 import { useKeys } from './hooks'
@@ -37,6 +37,9 @@ export default function App() {
   const [recs, setRecs] = useState<Rec[]>([])
   const [selected, setSelected] = useState<number | null>(null)
   const [invert, setInvert] = useState(false)
+  const [hum, setHum] = useState<Hum>('off')
+  const [hpOn, setHpOn] = useState(false)
+  const [tauMs, setTauMs] = useState(20)
   const [noise, setNoise] = useState<{ sd: number; threshold: number } | null>(null)
   const [measuring, setMeasuring] = useState(false)
   const [clipped, setClipped] = useState(false)
@@ -304,6 +307,12 @@ export default function App() {
             onImport={(f) => void importFile(f)}
             importError={importError}
             threshold={threshold}
+            hum={hum}
+            onHum={setHum}
+            hpOn={hpOn}
+            onHpOn={setHpOn}
+            tauMs={tauMs}
+            onTauMs={setTauMs}
           />
         )}
         <footer className="mt-6 text-center text-xs leading-relaxed text-slate-500">

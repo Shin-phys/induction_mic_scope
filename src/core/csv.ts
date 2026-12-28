@@ -42,13 +42,16 @@ export function parseWaveCsv(text: string, fallbackRate = 48000): Sound {
   return { sampleRate: rate ?? fallbackRate, data: Float32Array.from(y) }
 }
 
-export function toCsv(s: Sound, smoothed?: ArrayLike<number>, note = ''): string {
+/** 波形を CSV にする。smoothed（平滑化）と integral（∫ dt、相対値×ms）は、あれば列を足す */
+export function toCsv(s: Sound, smoothed?: ArrayLike<number>, note = '', integral?: ArrayLike<number>): string {
   const out: string[] = ['# kind: waveform', `# sampleRate: ${s.sampleRate}`, '# source: induction_mic_scope']
   if (note) out.push(`# note: ${note.replace(/[\r\n]+/g, ' ')}`)
-  out.push(smoothed ? 't_ms,amp,smoothed' : 't_ms,amp')
+  out.push(['t_ms', 'amp', ...(smoothed ? ['smoothed'] : []), ...(integral ? ['integral_ms'] : [])].join(','))
   for (let i = 0; i < s.data.length; i++) {
-    const tm = ((i * 1000) / s.sampleRate).toFixed(6)
-    out.push(smoothed ? `${tm},${s.data[i].toPrecision(6)},${smoothed[i].toPrecision(6)}` : `${tm},${s.data[i].toPrecision(6)}`)
+    const row = [((i * 1000) / s.sampleRate).toFixed(6), s.data[i].toPrecision(6)]
+    if (smoothed) row.push(smoothed[i].toPrecision(6))
+    if (integral) row.push(integral[i].toPrecision(6))
+    out.push(row.join(','))
   }
   return out.join('\n') + '\n'
 }

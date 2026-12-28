@@ -1,8 +1,10 @@
-// 記録した波形のグラフ（Canvas）。ホイールで拡大・縮小、ドラッグで移動、ダブルクリックで全体
+// 記録した波形のグラフ（Canvas）。ホイールで拡大・縮小、ドラッグで移動、タップでカーソルを置く、カーソルはつかんで動かせる
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export type View = { t0: number; t1: number }
 export type Marker = { t: number; label: string; color: string; dashed?: boolean }
+export type Cursors = { a: number | null; b: number | null }
+export const CURSOR_COLOR = { a: '#009e73', b: '#cc79a7' } as const
 
 type Props = {
   data: Float32Array
@@ -16,6 +18,16 @@ type Props = {
   /** トリガーのしきい値の線（±） */
   threshold?: number | null
   height: number
+  /** 波形の色（生の波形・帯） */
+  color?: string
+  /** 縦軸の名前（左上に小さく出す） */
+  yLabel?: string
+  cursors?: Cursors
+  /** タップした時刻（カーソルを置く） */
+  onTap?: (t: number) => void
+  /** カーソルをつかんで動かした */
+  onCursor?: (which: 'a' | 'b', t: number) => void
+  ariaLabel?: string
 }
 
 const FONT = '"BIZ UDPGothic", "Hiragino Sans", "Noto Sans JP", sans-serif'
@@ -35,7 +47,7 @@ const tick = (v: number) => String(Number(v.toPrecision(6))).replace('-', '−')
 export function WaveView(p: Props) {
   const wrap = useRef<HTMLDivElement>(null)
   const cv = useRef<HTMLCanvasElement>(null)
-  const drag = useRef<{ x: number; v: View } | null>(null)
+  const drag = useRef<{ x: number; v: View; moved: boolean; cursor: 'a' | 'b' | null } | null>(null)
   const [w, setW] = useState(0)
   const dur = p.data.length / p.sampleRate
 
@@ -132,15 +144,16 @@ export function WaveView(p: Props) {
 
     // 生の波形：1ピクセルあたりの標本が多ければ、最大と最小の帯で描く
     const per = (i1 - i0) / pw
-    g.strokeStyle = '#9aa5b1'
-    g.fillStyle = '#c3cad3'
+    g.strokeStyle = p.color ?? '#9aa5b1'
+    g.fillStyle = p.color ?? '#c3cad3'
     if (per > 2) {
       for (let x = 0; x < pw; x++) {
         const a = i0 + Math.floor(x * per)
         const b = Math.min(i1, i0 + Math.floor((x + 1) * per))
         let mn = Infinity
         let mx = -Infinity
-        for (let i = a; i < b; i++) {
+        // 隣の列と途切れないように、次の列の最初の標本まで含める
+        for (let i = a; i <= Math.min(b, i1 - 1); i++) {
           const v = p.data[i]
           if (v < mn) mn = v
           if (v > mx) mx = v
@@ -190,7 +203,33 @@ export function WaveView(p: Props) {
       g.textAlign = 'left'
       g.fillText(m.label, x + 4, MT + 10)
     }
+    // カーソル
+    for (const k of ['a', 'b'] as const) {
+      const t = p.cursors?.[k]
+      if (t == null || t < t0 || t > t1) continue
+      const x = px(t)
+      g.strokeStyle = CURSOR_COLOR[k]
+      g.lineWidth = 2
+      g.beginPath()
+      g.moveTo(x, MT)
+      g.lineTo(x, h - MB)
+      g.stroke()
+      g.fillStyle = CURSOR_COLOR[k]
+      g.fillRect(x - 9, h - MB - 18, 18, 16)
+      g.fillStyle = '#fff'
+      g.textAlign = 'center'
+      g.fillText(k.toUpperCase(), x, h - MB - 10)
+    }
     g.restore()
+    if (p.yLabel) {
+      g.font = `11px ${FONT}`
+      g.textAlign = 'left'
+      const tw = g.measureText(p.yLabel).width
+      g.fillStyle = 'rgba(255,255,255,0.85)'
+      g.fillRect(ML + 2, MT + 2, tw + 8, 16)
+      g.fillStyle = '#475569'
+      g.fillText(p.yLabel, ML + 6, MT + 10)
+    }
   })
 
   // ---- 拡大・移動 ----
@@ -226,22 +265,47 @@ export function WaveView(p: Props) {
       <canvas
         ref={cv}
         role="img"
-        aria-label="記録した波形"
+        aria-label={p.ariaLabel ?? '記録した波形'}
         style={{ width: '100%', height: h }}
         className="wave-surface cursor-grab"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
-          drag.current = { x: e.clientX, v: p.view }
+          // カーソルの近く（10 px 以内）なら、カーソルをつかむ
+          const r = e.currentTarget.getBoundingClientRect()
+          let cursor: 'a' | 'b' | null = null
+          let best = 10
+          for (const k of ['a', 'b'] as const) {
+            const t = p.cursors?.[k]
+            if (t == null || !p.onCursor) continue
+            const d = Math.abs(e.clientX - r.left - px(t))
+            if (d < best) {
+              best = d
+              cursor = k
+            }
+          }
+          drag.current = { x: e.clientX, v: p.view, moved: false, cursor }
         }}
         onPointerMove={(e) => {
           const d = drag.current
           if (!d) return
+          if (Math.abs(e.clientX - d.x) > 4) d.moved = true
+          if (!d.moved) return
+          if (d.cursor) {
+            p.onCursor?.(d.cursor, Math.max(0, Math.min(dur, tAt(e.clientX))))
+            return
+          }
           const dt = ((e.clientX - d.x) / pw) * (d.v.t1 - d.v.t0)
           p.onView(clampView(d.v.t0 - dt, d.v.t1 - dt))
         }}
-        onPointerUp={() => (drag.current = null)}
+        onPointerUp={(e) => {
+          const d = drag.current
+          drag.current = null
+          if (d && !d.moved && !d.cursor && p.onTap) {
+            const t = tAt(e.clientX)
+            if (t >= 0 && t <= dur) p.onTap(t)
+          }
+        }}
         onPointerCancel={() => (drag.current = null)}
-        onDoubleClick={() => p.onView({ t0: 0, t1: dur })}
       />
     </div>
   )
