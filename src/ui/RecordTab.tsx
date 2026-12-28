@@ -125,7 +125,7 @@ export function RecordTab(p: Props) {
             </Btn>
           ) : (
             <Btn kind="rec" onClick={p.onArm} disabled={p.manual}>
-              ● 記録を待つ（Space）
+              ● 記録を待つ
             </Btn>
           )}
           <Btn onClick={p.onManual} disabled={p.armed}>

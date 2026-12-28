@@ -129,6 +129,9 @@ export function AnalyzeTab(p: Props) {
                   ['0.5', '0.5 ms'],
                   ['1', '1 ms'],
                   ['2', '2 ms'],
+                  ['5', '5 ms'],
+                  ['10', '10 ms'],
+                  ['20', '20 ms'],
                 ]}
                 onChange={(v) => p.onSmoothMs(Number(v))}
               />

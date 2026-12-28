@@ -188,7 +188,7 @@ export default function App() {
 
   useKeys({
     Space: () => {
-      if (tab !== 'record' || !engine.current) return
+      if (!engine.current) return
       if (armed) disarm()
       else arm()
     },
@@ -211,7 +211,20 @@ export default function App() {
               </button>
             ))}
           </nav>
-          <span className={`ml-auto text-xs ${input ? 'text-ok' : 'text-slate-500'}`}>{input ? `● 入力中：${input.label}` : '入力なし'}</span>
+          <div className="ml-auto flex items-center gap-2">
+            {input && (
+              <button
+                onClick={() => (armed ? disarm() : arm())}
+                disabled={manual}
+                aria-pressed={armed}
+                title="Space キー（どの画面でも）"
+                className={`min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-40 ${armed ? 'animate-pulse bg-amber-300 text-amber-950' : 'bg-emf text-white'}`}
+              >
+                {armed ? '待っています…（やめる）' : '● 記録を待つ'}
+              </button>
+            )}
+            <span className={`text-xs ${input ? 'text-ok' : 'text-slate-500'}`}>{input ? `入力中：${input.label}` : '入力なし'}</span>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl p-3">
