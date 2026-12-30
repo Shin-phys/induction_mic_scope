@@ -34,6 +34,7 @@ type Props = {
   onSelect: (id: number) => void
   onMemo: (id: number, memo: string) => void
   onDelete: (id: number) => void
+  onClearAll: () => void
   onGoSetup: () => void
 }
 
@@ -142,7 +143,7 @@ export function RecordTab(p: Props) {
       </Card>
       <Card>
         <h2 className="mb-2 font-bold">記録の一覧</h2>
-        <RecList recs={p.recs} selected={p.selected} onSelect={p.onSelect} onMemo={p.onMemo} onDelete={p.onDelete} />
+        <RecList recs={p.recs} selected={p.selected} onSelect={p.onSelect} onMemo={p.onMemo} onDelete={p.onDelete} onClearAll={p.onClearAll} />
       </Card>
     </div>
   )

@@ -36,6 +36,16 @@ export default function App() {
   const [keepWaiting, setKeepWaiting] = useState(false)
   const [recs, setRecs] = useState<Rec[]>([])
   const [selected, setSelected] = useState<number | null>(null)
+  // 記録を消す。選んでいた記録なら、残りのうち最新のものを選び直す
+  const deleteRec = (id: number) => {
+    const rest = recs.filter((r) => r.id !== id)
+    setRecs(rest)
+    if (selected === id) setSelected(rest.length ? rest[rest.length - 1].id : null)
+  }
+  const clearAll = () => {
+    setRecs([])
+    setSelected(null)
+  }
   const [invert, setInvert] = useState(false)
   const [hum, setHum] = useState<Hum>('off')
   const [hpOn, setHpOn] = useState(false)
@@ -286,7 +296,8 @@ export default function App() {
               setTab('analyze')
             }}
             onMemo={(id, memo) => setRecs((rs) => rs.map((r) => (r.id === id ? { ...r, memo } : r)))}
-            onDelete={(id) => setRecs((rs) => rs.filter((r) => r.id !== id))}
+            onDelete={deleteRec}
+            onClearAll={clearAll}
             onGoSetup={() => setTab('setup')}
           />
         )}
@@ -296,10 +307,8 @@ export default function App() {
             selected={selected}
             onSelect={setSelected}
             onMemo={(id, memo) => setRecs((rs) => rs.map((r) => (r.id === id ? { ...r, memo } : r)))}
-            onDelete={(id) => {
-              setRecs((rs) => rs.filter((r) => r.id !== id))
-              if (selected === id) setSelected(null)
-            }}
+            onDelete={deleteRec}
+            onClearAll={clearAll}
             smoothMs={smoothMs}
             onSmoothMs={setSmoothMs}
             invert={invert}

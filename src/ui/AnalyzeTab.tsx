@@ -19,6 +19,7 @@ type Props = {
   onSelect: (id: number) => void
   onMemo: (id: number, memo: string) => void
   onDelete: (id: number) => void
+  onClearAll: () => void
   smoothMs: number
   onSmoothMs: (v: number) => void
   invert: boolean
@@ -229,6 +230,7 @@ export function AnalyzeTab(p: Props) {
               e.target.value = ''
             }}
           />
+          {rec && <Btn onClick={() => p.onDelete(rec.id)}>このグラフを消す</Btn>}
           <Btn onClick={() => fileRef.current?.click()}>ファイルを読み込む（WAV・CSV）</Btn>
         </div>
         {p.importError && <p className="rounded-lg bg-red-50 p-2 text-sm text-red-800">{p.importError}</p>}
@@ -644,7 +646,7 @@ export function AnalyzeTab(p: Props) {
       </Card>
       <Card>
         <h2 className="mb-2 font-bold">記録の一覧</h2>
-        <RecList recs={p.recs} selected={p.selected} onSelect={p.onSelect} onMemo={p.onMemo} onDelete={p.onDelete} />
+        <RecList recs={p.recs} selected={p.selected} onSelect={p.onSelect} onMemo={p.onMemo} onDelete={p.onDelete} onClearAll={p.onClearAll} />
       </Card>
     </div>
   )
