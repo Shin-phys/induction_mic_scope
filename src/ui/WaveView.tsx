@@ -1,4 +1,5 @@
-// 記録した波形のグラフ（Canvas）。ホイールで拡大・縮小、ドラッグで移動、タップでカーソルを置く、カーソルはつかんで動かせる
+// 記録した波形のグラフ（Canvas）。ドラッグで範囲を選んで拡大（または移動）、Ctrl＋ホイールで拡大・縮小、横スクロールで移動。
+// タップでカーソルを置き、カーソルはつかんで動かせる
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export type View = { t0: number; t1: number }
@@ -12,6 +13,8 @@ type Props = {
   sampleRate: number
   view: View
   onView: (v: View) => void
+  /** 範囲を選んで拡大したとき（なければ onView） */
+  onSelect?: (v: View) => void
   /** 縦軸：見えている範囲に合わせる／入力いっぱい（±1） */
   yMode: 'auto' | 'full'
   markers?: Marker[]
@@ -28,6 +31,10 @@ type Props = {
   /** カーソルをつかんで動かした */
   onCursor?: (which: 'a' | 'b', t: number) => void
   ariaLabel?: string
+  /** ドラッグしたとき：範囲を選んで拡大する／表示を動かす */
+  dragMode?: 'zoom' | 'pan'
+  /** 平滑化する前の波形（灰色）を描くか。平滑化していないときは常に描く */
+  showRaw?: boolean
 }
 
 const FONT = '"BIZ UDPGothic", "Hiragino Sans", "Noto Sans JP", sans-serif'
@@ -49,6 +56,10 @@ export function WaveView(p: Props) {
   const cv = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ x: number; v: View; moved: boolean; cursor: 'a' | 'b' | null } | null>(null)
   const [w, setW] = useState(0)
+  // 範囲を選んでいる途中（時刻）
+  const [sel, setSel] = useState<{ a: number; b: number } | null>(null)
+  const zoomMode = (p.dragMode ?? 'zoom') === 'zoom'
+  const raw = p.showRaw !== false || !p.smooth
   const dur = p.data.length / p.sampleRate
 
   useEffect(() => {
@@ -71,7 +82,8 @@ export function WaveView(p: Props) {
   let lim = 1
   if (p.yMode === 'auto') {
     let m = 0
-    for (let i = i0; i < i1; i++) m = Math.max(m, Math.abs(p.data[i]))
+    const src = raw ? p.data : p.smooth!
+    for (let i = i0; i < i1; i++) m = Math.max(m, Math.abs(src[i]))
     if (p.threshold) m = Math.max(m, p.threshold)
     lim = Math.max(m * 1.15, 1e-4)
   }
@@ -146,7 +158,9 @@ export function WaveView(p: Props) {
     const per = (i1 - i0) / pw
     g.strokeStyle = p.color ?? '#9aa5b1'
     g.fillStyle = p.color ?? '#c3cad3'
-    if (per > 2) {
+    if (!raw) {
+      // 描かない
+    } else if (per > 2) {
       for (let x = 0; x < pw; x++) {
         const a = i0 + Math.floor(x * per)
         const b = Math.min(i1, i0 + Math.floor((x + 1) * per))
@@ -221,6 +235,14 @@ export function WaveView(p: Props) {
       g.fillText(k.toUpperCase(), x, h - MB - 10)
     }
     g.restore()
+    if (sel) {
+      const xa = Math.max(ML, Math.min(px(sel.a), px(sel.b)))
+      const xb = Math.min(w - MR, Math.max(px(sel.a), px(sel.b)))
+      g.fillStyle = 'rgba(0,114,178,0.15)'
+      g.fillRect(xa, MT, xb - xa, h - MT - MB)
+      g.strokeStyle = '#0072b2'
+      g.strokeRect(xa + 0.5, MT + 0.5, xb - xa, h - MT - MB)
+    }
     if (p.yLabel) {
       g.font = `11px ${FONT}`
       g.textAlign = 'left'
@@ -250,11 +272,18 @@ export function WaveView(p: Props) {
   useEffect(() => {
     const c = cv.current
     if (!c) return
+    // ふつうのホイールはページのスクロールに使う。Ctrl（Mac は ⌘ も）を押しながらで拡大・縮小、横向きのスクロールで移動
     const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      const f = Math.exp(e.deltaY * 0.0015)
-      const tc = tAt(e.clientX)
-      p.onView(clampView(tc - (tc - t0) * f, tc + (t1 - tc) * f))
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault()
+        const f = Math.exp(e.deltaY * 0.004)
+        const tc = tAt(e.clientX)
+        p.onView(clampView(tc - (tc - t0) * f, tc + (t1 - tc) * f))
+      } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault()
+        const dt = (e.deltaX / pw) * (t1 - t0)
+        p.onView(clampView(t0 + dt, t1 + dt))
+      }
     }
     c.addEventListener('wheel', onWheel, { passive: false })
     return () => c.removeEventListener('wheel', onWheel)
@@ -267,7 +296,7 @@ export function WaveView(p: Props) {
         role="img"
         aria-label={p.ariaLabel ?? '記録した波形'}
         style={{ width: '100%', height: h }}
-        className="wave-surface cursor-grab"
+        className={`wave-surface ${zoomMode ? 'cursor-crosshair' : 'cursor-grab'}`}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
           // カーソルの近く（10 px 以内）なら、カーソルをつかむ
@@ -294,18 +323,34 @@ export function WaveView(p: Props) {
             p.onCursor?.(d.cursor, Math.max(0, Math.min(dur, tAt(e.clientX))))
             return
           }
+          if (zoomMode) {
+            const ta = d.v.t0 + ((d.x - e.currentTarget.getBoundingClientRect().left - ML) / pw) * (d.v.t1 - d.v.t0)
+            setSel({ a: ta, b: tAt(e.clientX) })
+            return
+          }
           const dt = ((e.clientX - d.x) / pw) * (d.v.t1 - d.v.t0)
           p.onView(clampView(d.v.t0 - dt, d.v.t1 - dt))
         }}
         onPointerUp={(e) => {
           const d = drag.current
           drag.current = null
+          if (sel) {
+            const a = Math.max(0, Math.min(sel.a, sel.b))
+            const b = Math.min(dur, Math.max(sel.a, sel.b))
+            setSel(null)
+            // 狭すぎる範囲（6 px 未満）は拡大しない
+            if (((b - a) / (t1 - t0)) * pw >= 6) (p.onSelect ?? p.onView)(clampView(a, b))
+            return
+          }
           if (d && !d.moved && !d.cursor && p.onTap) {
             const t = tAt(e.clientX)
             if (t >= 0 && t <= dur) p.onTap(t)
           }
         }}
-        onPointerCancel={() => (drag.current = null)}
+        onPointerCancel={() => {
+          drag.current = null
+          setSel(null)
+        }}
       />
     </div>
   )

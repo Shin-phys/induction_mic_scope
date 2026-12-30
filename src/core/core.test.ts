@@ -5,6 +5,7 @@ import { findPulse } from './pulse'
 import { Ring } from './ring'
 import { TriggerRecorder } from './trigger'
 import { encodeWav, parseWav } from './wav'
+import { findEvents, fitGravity } from './events'
 import { cumInt, highPass, hpCorrect, lobeAt, removeHum } from './process'
 
 // 疑似乱数（再現できるように）
@@ -193,5 +194,57 @@ describe('前処理と読み取り', () => {
     let at = 0
     for (let i = 0; i < n; i++) if (Math.abs(I[i]) > Math.abs(I[at])) at = i
     expect(Math.abs(at - p.zeroAt!)).toBeLessThan(5)
+  })
+})
+
+describe('複数の山と g', () => {
+  const sr = 48000
+  const g = 9.8
+  const d = 0.09
+  const h = 0.095
+  // 静かに放した磁石が、h 下の1つ目のコイルから d ごとに3つのコイルを通る時刻（放した時刻 = 0.1 s）
+  const truth = [0, 1, 2].map((k) => 0.1 + Math.sqrt((2 * (h + k * d)) / g))
+
+  it('h を使うと、コイル2個でも3個でも g = 9.8 が戻る', () => {
+    expect(fitGravity(truth.slice(0, 2), d, h)!.g).toBeCloseTo(9.8, 6)
+    const f = fitGravity(truth, d, h)!
+    expect(f.g).toBeCloseTo(9.8, 6)
+    expect(Math.max(...f.residuals.map(Math.abs))).toBeLessThan(1e-9)
+  })
+
+  it('h がなくても、コイル3個以上の2次式で g = 9.8 が戻る（4個でも）', () => {
+    expect(fitGravity(truth, d)!.g).toBeCloseTo(9.8, 6)
+    const four = [0, 1, 2, 3].map((k) => 0.1 + Math.sqrt((2 * (h + k * d)) / g))
+    const f = fitGravity(four, d)!
+    expect(f.g).toBeCloseTo(9.8, 6)
+    expect(Math.max(...f.residuals.map(Math.abs))).toBeLessThan(1e-9)
+    expect(fitGravity(truth.slice(0, 2), d)).toBeNull()
+  })
+
+  it('1つ目のコイルだけ遅れると、ずれ（測った − 式）の符号に出る', () => {
+    const late = [...truth]
+    late[0] -= 0.003 // 1つ目の通過が 3 ms 早く記録された＝その後の区間が長く見える
+    const f = fitGravity(late, d, h)!
+    expect(f.residuals[0]).toBeLessThan(0)
+  })
+
+  it('3つのコイルを通った波形から、3つの通過時刻を読む（雑音・符号の反転があっても）', () => {
+    const n = Math.round(0.6 * sr)
+    const nz = gaussNoise(n, 0.002, 11)
+    const y = new Float32Array(n)
+    truth.forEach((tc, k) => {
+      const p = dipolePulse(n, sr, tc, 0.004 - 0.0006 * k, 0.1 + 0.05 * k)
+      for (let i = 0; i < n; i++) y[i] += (k === 1 ? -1 : 1) * p[i]
+    })
+    for (let i = 0; i < n; i++) y[i] += nz[i]
+    const ev = findEvents(movingAverage(y, 48), sr)
+    expect(ev.length).toBe(3)
+    ev.forEach((e, k) => expect(Math.abs(e.zeroAt / sr - truth[k])).toBeLessThan(2e-4))
+    const f = fitGravity(
+      ev.map((e) => e.zeroAt / sr),
+      d,
+      h,
+    )!
+    expect(Math.abs(f.g - 9.8)).toBeLessThan(0.15)
   })
 })
